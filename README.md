@@ -1,6 +1,6 @@
 # worker-hub
 
-worker-hub 0.1.0 is a stdio MCP server for main sessions in Claude Code and Codex CLI.
+worker-hub 0.1.1 is a stdio MCP server for main sessions in Claude Code and Codex CLI.
 It ships with Codex, Claude Code, and Antigravity worker runtimes. Antigravity is supported
 as a worker runtime only.
 **Every worker runs with full access as your user.** The server skips approval prompts. Give each
@@ -13,7 +13,7 @@ tested on macOS with Codex CLI 0.174.0, Claude Code 2.1.337, and `agy` 1.5.25; L
 tested. Clone the release, install it, and register once per user for each client you use.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/phamviet86/worker-hub.git
+git clone --branch v0.1.1 https://github.com/phamviet86/worker-hub.git
 cd worker-hub
 ./scripts/install.sh
 ./scripts/register.sh claude

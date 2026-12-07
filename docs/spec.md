@@ -1,4 +1,4 @@
-# worker-hub specification, version 0.1.0
+# worker-hub specification, version 0.1.1
 
 The main session directs, workers do the work. worker-hub is a standard stdio MCP server for main sessions in Claude Code and Codex CLI. This version ships the `codex`, `claude`, and `antigravity` worker runtimes. Antigravity is supported as a worker runtime only.
 
