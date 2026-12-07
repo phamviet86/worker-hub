@@ -26,6 +26,7 @@ QUESTION_INSTRUCTION = (
     f"If you cannot finish without an answer, ask under the heading {QUESTION_HEADING}, one question per list item."
 )
 EFFORTS = ("low", "medium", "high", "xhigh")
+MODELS_TIMEOUT = 5
 NATIVE_ENV = {
     "LANG", "LANGUAGE", "TZ", "TMPDIR", "TEMP", "TMP",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
@@ -95,6 +96,8 @@ class AntigravityRuntime:
         self.fresh, self.turns = {}, {}
         self.catalog = {name: {"efforts": list(EFFORTS), "default": name == "default"}
                         for name in ("default", "gemini-4-neon")}
+        self.catalog_lock = asyncio.Lock()
+        self.catalog_loaded = False
 
     @staticmethod
     def binary():
@@ -104,8 +107,43 @@ class AntigravityRuntime:
         return str(Path(binary).absolute())
 
     async def models(self):
-        self.binary()
-        return self.catalog
+        async with self.catalog_lock:
+            if self.catalog_loaded:
+                return self.catalog
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    self.binary(), "models", env=environment(),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                try:
+                    stdout, _ = await asyncio.wait_for(process.communicate(), MODELS_TIMEOUT)
+                finally:
+                    if process.returncode is None:
+                        with suppress(ProcessLookupError):
+                            process.kill()
+                        await process.communicate()
+            except (OSError, TimeoutError):
+                return self.catalog
+            if process.returncode:
+                return self.catalog
+
+            models = {}
+            for line in stdout.decode(errors="replace").splitlines():
+                model, tab, label = line.partition("\t")
+                if not (model and tab and label):
+                    continue
+                base, _, effort = model.rpartition("-")
+                if effort in EFFORTS and base:
+                    models.setdefault(base, set()).add(effort)
+                else:
+                    models.setdefault(model, set())
+            if models:
+                self.catalog = {"default": self.catalog["default"]} | {
+                    model: {"efforts": [effort for effort in EFFORTS if effort in efforts], "default": False}
+                    for model, efforts in models.items() if model != "default"
+                }
+                self.catalog_loaded = True
+            return self.catalog
 
     async def connect(self):
         async with self.starting:
@@ -151,11 +189,13 @@ class AntigravityRuntime:
         if not (ids := values(model)):
             return
         efforts = values(options.get("thought_level"))
-        catalog = {key: {"efforts": self.catalog.get(key, {}).get("efforts", []), "default": False} for key in ids}
-        if model.current_value in catalog:
-            catalog[model.current_value]["efforts"] = efforts
-        catalog["default"] = {"efforts": efforts, "default": True} if native else self.catalog["default"]
-        self.catalog = catalog
+        efforts.sort(key=lambda effort: EFFORTS.index(effort) if effort in EFFORTS else len(EFFORTS))
+        for key in ids:
+            self.catalog.setdefault(key, {"efforts": [], "default": False})
+        if model.current_value in ids and model.current_value != "default":
+            self.catalog[model.current_value] = {"efforts": efforts, "default": False}
+        if native:
+            self.catalog["default"] = {"efforts": efforts, "default": True}
 
     async def configure(self, conn, sid, details, model, effort):
         options = select_options(details)

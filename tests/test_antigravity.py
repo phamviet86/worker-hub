@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -11,6 +12,54 @@ from tests.helpers import assign_task, call, until
 
 pytestmark = pytest.mark.usefixtures("fake_agy")
 
+FULL = ["low", "medium", "high", "xhigh"]
+STANDARD = ["low", "medium", "high"]
+EXPECTED_MODELS = {
+    "default": {"efforts": FULL, "default": True},
+    "gemini-4-neon": {"efforts": FULL, "default": False},
+    "gemini-4-carbon": {"efforts": STANDARD, "default": False},
+    "gemini-4-hydrogen": {"efforts": FULL, "default": False},
+    "gemini-pro-orchestrator-neon": {"efforts": [], "default": False},
+    "gemini-pro-orchestrator": {"efforts": [], "default": False},
+    "gemini-pro-orchestrator-argon": {"efforts": [], "default": False},
+    "claude-opus-5-5": {"efforts": STANDARD, "default": False},
+    "claude-sonnet-5-5": {"efforts": STANDARD, "default": False},
+}
+
+
+async def test_antigravity_catalog_retries_and_caches(tmp_path, fake_agy):
+    failure = fake_agy / "models-fail"
+    failure.touch()
+    runtime = AntigravityRuntime()
+    assert await runtime.models() == {key: EXPECTED_MODELS[key] for key in ("default", "gemini-4-neon")}
+
+    (fake_agy / "native-carbon").touch()
+    try:
+        await runtime.open(str(tmp_path), None, None)
+        fallback = await runtime.models()
+        assert fallback["default"] == {"efforts": STANDARD, "default": True}
+        assert fallback["gemini-4-carbon"] == EXPECTED_MODELS["gemini-4-carbon"]
+    finally:
+        await runtime.close()
+
+    failure.unlink()
+    (fake_agy / "models-stderr").touch()
+    expected = EXPECTED_MODELS | {"default": {"efforts": STANDARD, "default": True}}
+    assert await asyncio.gather(runtime.models(), runtime.models()) == [expected, expected]
+    assert await runtime.models() == expected
+    assert (fake_agy / "models-calls").read_text().splitlines() == ["models"] * 3
+
+
+async def test_antigravity_catalog_retries_after_timeout(fake_agy, monkeypatch):
+    slow = fake_agy / "models-slow"
+    slow.touch()
+    runtime = AntigravityRuntime()
+    with monkeypatch.context() as patch:
+        patch.setattr("hub.runtimes.antigravity.MODELS_TIMEOUT", 0.2)
+        assert await runtime.models() == {key: EXPECTED_MODELS[key] for key in ("default", "gemini-4-neon")}
+    slow.unlink()
+    assert await runtime.models() == EXPECTED_MODELS
+
 
 async def test_antigravity_one_prompt_resume_and_delete(tmp_path, fake_agy):
     options = {"home": tmp_path / "home", "project": tmp_path}
@@ -18,6 +67,8 @@ async def test_antigravity_one_prompt_resume_and_delete(tmp_path, fake_agy):
         info = (await call(client, "catalog"))["runtimes"]["antigravity"]
         assert info["supports"] == ["delete", "interrupt"]
         assert info["unsupported"] == ["archive", "steer", "unarchive"]
+        assert info["models"] == EXPECTED_MODELS
+        assert not list(fake_agy.glob("*.json"))
         first = await assign_task(
             client, name="worker", text="save native context", model="gemini-4-carbon", effort="low",
         )
@@ -26,8 +77,8 @@ async def test_antigravity_one_prompt_resume_and_delete(tmp_path, fake_agy):
         assert any(event.get("command") == "exit 7" and event["exit_code"] == 7 for event in events)
         assert any(event.get("changes") == [{"path": "proof.txt", "kind": "edit"}] for event in events)
         models = (await call(client, "catalog"))["runtimes"]["antigravity"]["models"]
-        assert models["gemini-4-carbon"]["efforts"] == ["low", "medium", "high"]
-        assert models["default"]["efforts"] == ["low", "medium", "high", "xhigh"]
+        assert models == EXPECTED_MODELS
+        assert (fake_agy / "models-calls").read_text().splitlines() == ["models"]
         with pytest.raises(ToolError, match="antigravity does not support archive"):
             await call(client, "archive", session="worker")
         assert (await call(client, "list", archived=True))[0]["id"] == first["session"]

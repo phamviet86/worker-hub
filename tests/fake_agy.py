@@ -3,8 +3,21 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from uuid import uuid4
+
+EFFORTS = ["low", "medium", "high", "xhigh"]
+MODELS = {
+    "gemini-4-neon": EFFORTS,
+    "gemini-4-carbon": EFFORTS[:3],
+    "gemini-4-hydrogen": EFFORTS,
+    "gemini-pro-orchestrator-neon": [],
+    "gemini-pro-orchestrator": [],
+    "gemini-pro-orchestrator-argon": [],
+    "claude-opus-5-5": EFFORTS[:3],
+    "claude-sonnet-5-5": EFFORTS[:3],
+}
 
 
 def emit(**message):
@@ -24,7 +37,9 @@ def text(sid, value):
 
 
 def config(settings):
-    options = CONFIG | ({"thought_level": ["low", "medium", "high"]} if settings["model"] == "gemini-4-carbon" else {})
+    options = CONFIG.copy()
+    if efforts := MODELS[settings["model"]]:
+        options["thought_level"] = list(reversed(efforts))
     return [
         {"id": key, "name": key, "type": "select", "currentValue": settings[key],
          "options": [{"value": value, "name": value} for value in choices]}
@@ -39,6 +54,20 @@ def write(sid, saved):
 assert os.environ["WORKER_HUB_INSIDE"] == "1"
 assert "GEMINI_API_KEY" not in os.environ
 root = Path(os.environ["XDG_STATE_HOME"])
+if sys.argv[1:] == ["models"]:
+    with (root / "models-calls").open("a") as calls:
+        calls.write("models\n")
+    if (root / "models-fail").exists():
+        sys.exit("failed to fetch models")
+    if (root / "models-slow").exists():
+        time.sleep(60)
+    stream = sys.stderr if (root / "models-stderr").exists() else sys.stdout
+    print("Fetching available models...", file=stream)
+    for model, efforts in MODELS.items():
+        for model_id in [f"{model}-{effort}" for effort in reversed(efforts)] or [model]:
+            print(f"{model_id}\tModel {model_id}")
+    sys.exit()
+
 if sys.argv[1:4] == ["conversations", "clean", "-y"]:
     assert len(sys.argv) == 5
     target = root / f"{sys.argv[4]}.json"
@@ -49,8 +78,7 @@ if sys.argv[1:4] == ["conversations", "clean", "-y"]:
 assert sys.argv[1:] == ["acp"]
 CONFIG = {
     "mode": ["default", "accept-edits", "auto", "plan"],
-    "model": ["gemini-4-neon", "gemini-4-carbon"],
-    "thought_level": ["low", "medium", "high", "xhigh"],
+    "model": list(MODELS),
 }
 sessions, permissions, prompts = {}, {}, {}
 for line in sys.stdin:
@@ -69,16 +97,21 @@ for line in sys.stdin:
             assert not entry["active"] and params["cwd"] == entry["cwd"]
         else:
             sid = uuid4().hex
+            model = "gemini-4-carbon" if (root / "native-carbon").exists() else "gemini-4-neon"
             entry = {"cwd": params["cwd"], "history": [],
-                     "settings": {"mode": "default", "model": "gemini-4-neon", "thought_level": "medium"}}
+                     "settings": {"mode": "default", "model": model, "thought_level": "medium"}}
         entry["active"] = True
         sessions[sid] = entry
         write(sid, entry)
         reply(rid, sessionId=sid, configOptions=config(entry["settings"]))
     elif method == "session/set_config_option":
-        assert params["value"] in CONFIG[params["configId"]]
-        sessions[sid]["settings"][params["configId"]] = params["value"]
-        reply(rid, configOptions=config(sessions[sid]["settings"]))
+        settings = sessions[sid]["settings"]
+        key, value = params["configId"], params["value"]
+        assert value in (MODELS[settings["model"]] if key == "thought_level" else CONFIG[key])
+        settings[key] = value
+        if key == "model":
+            settings["thought_level"] = "medium"
+        reply(rid, configOptions=config(settings))
     elif method == "session/prompt":
         entry = sessions[sid]
         assert entry["settings"]["mode"] == "auto"

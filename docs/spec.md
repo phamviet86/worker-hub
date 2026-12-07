@@ -112,7 +112,8 @@ Eleven, no more.
 - Use `agent-client-protocol==1.1.0` with the official, unmodified `agy acp` and its own login. `AGY_BIN` overrides the executable.
 - Use native settings and MCP servers, with the least-asking advertised execution mode and the `allow_once` permission option. Do not use `--dangerously-skip-permissions` or handle token files.
 - Send each job as one ACP prompt with only the one-line `Questions for the lead` instruction appended. Resume conversations by ID through ACP. Do not replay history, add a system prompt or tool definitions, or poll usage.
-- Use model and effort options advertised by native sessions, with known values for the initial catalog and the native default for an unspecified model.
+- Discover the catalog with `agy models`, grouping the `-low`, `-medium`, `-high`, and `-xhigh` variants under the base model in that effort order. List unsuffixed models with no efforts. Cache a successful listing for the server process. If the command fails or times out, return the last known catalog and retry on the next call.
+- Use the native default for an unspecified model. Report its advertised efforts under `default` once known and use the existing fallback efforts until then. Preserve other models' efforts when a native session reports its current model and effort options.
 - `supports`: `interrupt` via ACP cancel and `delete` via `agy conversations clean -y <id>`. Follow-up assignments queue locally. Archive and unarchive update only the hub record.
 
 ## Tests
